@@ -1,0 +1,7 @@
+﻿---
+- name: reload chronyd
+  # Note: chronyd doesn't support systemd reload, so we restart the service
+  # chronyd restarts quickly and this ensures configuration changes are applied
+  ansible.builtin.systemd:
+    name: chronyd
+    state: restarted

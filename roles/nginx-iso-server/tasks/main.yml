@@ -1,0 +1,80 @@
+﻿---
+- name: Pull nginx container image
+  containers.podman.podman_image:
+    name: "docker.io/library/nginx"
+    state: present
+  when: nginx_enabled | bool
+
+- name: Open firewall port for nginx
+  ansible.builtin.command:
+    cmd: firewall-cmd --add-port={{ nginx_port }}/tcp --permanent
+  register: firewall_add_result
+  failed_when: false
+  changed_when: firewall_add_result.rc == 0
+  when: nginx_enabled | bool
+
+- name: Reload firewall to apply changes
+  ansible.builtin.command:
+    cmd: firewall-cmd --reload
+  register: firewall_reload_result
+  failed_when: false
+  changed_when: firewall_reload_result.rc == 0
+  when: nginx_enabled | bool
+
+- name: Create ISO server directory
+  ansible.builtin.file:
+    path: "/srv/isos"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: nginx_enabled | bool
+
+- name: Set SELinux context for ISO server directory
+  ansible.builtin.command:
+    cmd: semanage fcontext -a -t container_file_t "/srv/isos(/.*)?"
+  register: selinux_context_result
+  failed_when: false
+  changed_when: selinux_context_result.rc == 0
+  when: nginx_enabled | bool
+
+- name: Restore SELinux context on ISO server directory
+  ansible.builtin.command:
+    cmd: restorecon -R "/srv/isos"
+  when: nginx_enabled | bool
+  changed_when: true
+
+- name: Create nginx setup instructions
+  ansible.builtin.template:
+    src: nginx-setup-instructions.txt.j2
+    dest: "/srv/isos/NGINX-SETUP-INSTRUCTIONS.txt"
+    owner: root
+    group: root
+    mode: '0644'
+  when: nginx_enabled | bool
+
+- name: Display nginx setup completion
+  ansible.builtin.debug:
+    msg: |
+      ========================================
+           NGINX ISO SERVER PREPARATION
+      ========================================
+
+      Container Image: docker.io/library/nginx - PULLED
+      Firewall Port {{ nginx_port }}/tcp: CONFIGURED
+      ISO Directory: /srv/isos - CREATED
+      SELinux Context: container_file_t - APPLIED
+
+      ========================================
+              MANUAL CONTAINER START
+      ========================================
+
+      To start the nginx container manually:
+
+      podman run -dt --name nginx-iso-server \
+        -v /srv/isos:/usr/share/nginx/html:ro,Z \
+        -p {{ nginx_port }}:80 docker.io/library/nginx
+
+      Setup instructions saved to:
+      /srv/isos/NGINX-SETUP-INSTRUCTIONS.txt
+  when: nginx_enabled | bool

@@ -1,0 +1,9 @@
+﻿---
+# ansible-lint configuration
+
+# Always load the built-in rules
+use_default_rules: true
+
+# Rules to skip entirely
+skip_list:
+  - experimental     # Skip experimental rules for now

@@ -1,0 +1,143 @@
+﻿---
+- name: Ensure SELinux is installed
+  ansible.builtin.dnf:
+    name: libselinux-utils
+    state: present
+
+- name: Set SELinux state to enforcing
+  ansible.posix.selinux:
+    state: "{{ selinux_state }}"
+    policy: "{{ selinux_policy }}"
+
+- name: Verify SELinux status
+  ansible.builtin.command: getenforce
+  register: selinux_status
+  changed_when: false
+
+- name: Display SELinux status
+  ansible.builtin.debug:
+    msg: "SELinux is {{ selinux_status.stdout }}"
+
+- name: Configure SSH - Enable password authentication
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: "^{{ item.regexp }}"
+    line: "{{ item.line }}"
+    state: present
+    backup: true
+  loop:
+    - regexp: '^#?PasswordAuthentication'
+      line: 'PasswordAuthentication {{ "yes" if ssh_password_authentication else "no" }}'
+    - regexp: '^#?PubkeyAuthentication'
+      line: 'PubkeyAuthentication {{ "yes" if ssh_pubkey_authentication else "no" }}'
+    - regexp: '^#?PermitRootLogin'
+      line: 'PermitRootLogin {{ ssh_permit_root_login }}'
+  notify: restart sshd
+
+- name: Remove SSH source restrictions
+  block:
+    - name: Remove AllowUsers directive
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?AllowUsers'
+        state: absent
+        backup: true
+      notify: restart sshd
+
+    - name: Remove AllowGroups directive
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?AllowGroups'
+        state: absent
+        backup: true
+      notify: restart sshd
+
+    - name: Remove SSH source restriction Match blocks
+      ansible.builtin.blockinfile:
+        path: /etc/ssh/sshd_config
+        marker: "# {mark} ANSIBLE MANAGED BLOCK - SSH Source Restriction"
+        state: absent
+      notify: restart sshd
+
+- name: Ensure SSH service is enabled and running
+  ansible.builtin.systemd:
+    name: sshd
+    enabled: true
+    state: started
+
+- name: Configure audit logging
+  block:
+    - name: Install audit package
+      ansible.builtin.dnf:
+        name: audit
+        state: present
+
+    - name: Enable auditd service
+      ansible.builtin.systemd:
+        name: auditd
+        enabled: true
+        state: started
+
+    - name: Configure audit rules for command logging
+      ansible.builtin.copy:
+        content: |
+          # Log all commands executed by users
+          -w /usr/bin -p x -k commands
+          -w /usr/sbin -p x -k commands
+          -w /bin -p x -k commands
+          -w /sbin -p x -k commands
+
+          # Log SSH access
+          -w /etc/ssh/sshd_config -p wa -k sshd_config
+
+          # Log sudo usage
+          -w /etc/sudoers -p wa -k sudoers
+          -w /etc/sudoers.d/ -p wa -k sudoers
+        dest: /etc/audit/rules.d/99-ocp-bastion.rules
+        mode: '0640'
+      notify: reload audit rules
+  when: audit_log_enabled | default(true)
+
+- name: Configure log rotation for audit logs
+  ansible.builtin.copy:
+    content: |
+      /var/log/audit/audit.log {
+          daily
+          rotate {{ audit_log_retention_days | default(90) }}
+          compress
+          delaycompress
+          notifempty
+          missingok
+          create 0600 root root
+      }
+    dest: /etc/logrotate.d/audit-ocp
+    mode: '0644'
+  when: audit_log_enabled | default(true)
+
+- name: Configure sudo policies - Create OCP operators group
+  ansible.builtin.group:
+    name: ocp-operators
+    state: present
+
+- name: Create sudoers file for OCP operators
+  ansible.builtin.copy:
+    content: |
+      # OCP Operators sudo configuration
+      # Members of ocp-operators group can run specific commands without password
+      %ocp-operators ALL=(ALL) NOPASSWD: /usr/bin/podman, /usr/bin/skopeo
+      %ocp-operators ALL=(ALL) NOPASSWD: /usr/local/bin/oc, /usr/local/bin/kubectl
+      %ocp-operators ALL=(ALL) NOPASSWD: /usr/local/bin/helm
+
+      # Defaults for ocp-operators
+      Defaults:%ocp-operators !requiretty
+    dest: /etc/sudoers.d/ocp-operators
+    mode: '0440'
+    validate: 'visudo -cf %s'
+
+- name: Display security configuration summary
+  ansible.builtin.debug:
+    msg:
+      - "SELinux: {{ selinux_status.stdout }}"
+      - "SSH Password Auth: {{ 'enabled' if ssh_password_authentication else 'disabled' }}"
+      - "SSH Root Login: {{ ssh_permit_root_login }}"
+      - "Audit Logging: {{ 'enabled' if audit_log_enabled else 'disabled' }}"

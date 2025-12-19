@@ -1,0 +1,142 @@
+﻿---
+- name: Configure RHEL 9 Bastion Host for OCP Operations
+  hosts: all
+  become: true
+  gather_facts: true
+  vars_files:
+    - ../group_vars/all.yml
+
+  pre_tasks:
+    - name: Process survey inputs for NTP servers
+      ansible.builtin.set_fact:
+        survey_ntp_servers: >-
+          {{
+            survey_ntp_servers_input.split(',') | map('trim') | list
+            if survey_ntp_servers_input is defined and survey_ntp_servers_input | length > 0
+            else default_ntp_servers
+          }}
+      when: survey_ntp_servers_input is defined
+
+    - name: Use default NTP servers if no survey input
+      ansible.builtin.set_fact:
+        survey_ntp_servers: "{{ default_ntp_servers }}"
+      when: survey_ntp_servers_input is not defined
+
+    - name: Process simple API survey inputs
+      block:
+        - name: Parse API endpoints and create cluster list
+          ansible.builtin.set_fact:
+            survey_ocp_clusters: >-
+              {% set clusters = [] -%}
+              {% if survey_api_endpoints is defined and survey_api_endpoints | length > 0 -%}
+                {% set endpoints = survey_api_endpoints.split(',') | map('trim') | list -%}
+                {% set ports = survey_api_ports.split(',') | map('trim') | list
+                  if survey_api_ports is defined and survey_api_ports | length > 0
+                  else [] -%}
+                {% for endpoint in endpoints -%}
+                  {% set port = ports[loop.index0] if loop.index0 < ports | length else '6443' -%}
+                  {% set cluster = {
+                    'name': 'cluster-' ~ loop.index,
+                    'api_endpoint': endpoint,
+                    'api_port': port | int,
+                    'api_path': '/healthz'
+                  } -%}
+                  {% set _ = clusters.append(cluster) -%}
+                {% endfor -%}
+              {% endif -%}
+              {{ clusters }}
+      when: survey_api_endpoints is defined and survey_api_endpoints | length > 0
+
+    - name: Use default clusters if no API survey input
+      ansible.builtin.set_fact:
+        survey_ocp_clusters: "{{ default_ocp_clusters }}"
+      when: survey_api_endpoints is not defined or survey_api_endpoints | length == 0
+
+    - name: Display processed cluster configuration
+      ansible.builtin.debug:
+        msg: "API Testing configured for: {{ survey_ocp_clusters | map(attribute='name') | list }}"
+      when: survey_ocp_clusters | length > 0
+
+    - name: Display processed NTP configuration
+      ansible.builtin.debug:
+        msg: "NTP servers configured: {{ survey_ntp_servers | join(', ') }}"
+      when: survey_ntp_servers is defined
+
+    - name: Process nginx survey inputs
+      ansible.builtin.set_fact:
+        survey_nginx_enabled: "{{ survey_nginx_enabled_input | default('yes') | bool }}"
+      when: survey_nginx_enabled_input is defined
+
+    - name: Display nginx configuration
+      ansible.builtin.debug:
+        msg: >
+          Nginx ISO Server: {{ 'ENABLED' if survey_nginx_enabled | default(true) else 'DISABLED' }}
+          {{- '- Port: 8080' if survey_nginx_enabled | default(true) else '' }}
+          {{- '- Directory: /srv/isos' if survey_nginx_enabled | default(true) else '' }}
+      when: survey_nginx_enabled_input is defined
+
+  tasks:
+    - name: Verify RHEL 9
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution == "RedHat"
+          - ansible_distribution_major_version == "9"
+        fail_msg: "This playbook is designed for RHEL 9 only"
+        success_msg: "RHEL 9 detected, proceeding with configuration"
+
+    - name: Update system packages
+      ansible.builtin.dnf:
+        name: "*"
+        state: latest
+        update_cache: true
+
+    - name: Install OCP clients
+      ansible.builtin.include_role:
+        name: ../roles/ocp-clients
+      tags:
+        - ocp-clients
+        - clients
+
+    - name: Install OCP tools
+      ansible.builtin.include_role:
+        name: ../roles/ocp-tools
+      tags:
+        - tools
+        - ocp-tools
+
+    - name: Configure kubeconfig management
+      ansible.builtin.include_role:
+        name: ../roles/kubeconfig
+      tags:
+        - kubeconfig
+        - config
+
+    - name: Apply security hardening
+      ansible.builtin.include_role:
+        name: ../roles/security-hardening
+      tags:
+        - security
+        - hardening
+
+    - name: Configure system settings
+      ansible.builtin.include_role:
+        name: ../roles/system-config
+      tags:
+        - system
+        - ntp
+        - monitoring
+
+    - name: Prepare nginx ISO server
+      ansible.builtin.include_role:
+        name: ../roles/nginx-iso-server
+      when: nginx_enabled | default(true)
+      tags:
+        - nginx
+        - iso-server
+
+    - name: Run validation tasks
+      ansible.builtin.include_role:
+        name: ../roles/validation
+      tags:
+        - validation
+        - test

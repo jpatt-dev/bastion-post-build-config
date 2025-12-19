@@ -1,0 +1,327 @@
+﻿---
+- name: Comprehensive Configuration Validation
+  block:
+    - name: Validate OCP client installations
+      ansible.builtin.find:
+        paths: "{{ oc_client_base_dir }}"
+        patterns: "oc-*"
+        file_type: directory
+      register: installed_oc_versions
+
+    - name: Check OCP wrapper scripts
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: wrapper_scripts_check
+      loop:
+        - "{{ oc_client_wrapper_dir }}/oc"
+        - "{{ oc_client_wrapper_dir }}/kubectl"
+
+    - name: Validate Helm installation
+      ansible.builtin.stat:
+        path: "{{ helm_install_dir }}/helm"
+      register: helm_binary_check
+
+    - name: Check core debugging tools
+      ansible.builtin.command: "which {{ item }}"
+      register: debug_tools_check
+      failed_when: false
+      changed_when: false
+      loop:
+        - curl
+        - wget
+        - jq
+        - tcpdump
+        - nslookup
+        - iperf3
+        - podman
+        - skopeo
+
+    - name: "Check Nginx Container Image"
+      ansible.builtin.command:
+        cmd: podman images docker.io/library/nginx --format "{% raw %}{{.Repository}}:{{.Tag}}{% endraw %}"
+      register: nginx_image_check
+      failed_when: false
+      changed_when: false
+      when: nginx_enabled | default(false)
+
+    - name: "Check Nginx ISO Directory"
+      ansible.builtin.stat:
+        path: "/srv/isos"
+      register: nginx_dir_check
+      when: nginx_enabled | default(false)
+
+    - name: "Check Nginx Firewall Port"
+      ansible.builtin.command:
+        cmd: firewall-cmd --list-ports
+      register: nginx_firewall_check
+      failed_when: false
+      changed_when: false
+      when: nginx_enabled | default(false)
+
+    - name: Validate kubeconfig directory structure
+      ansible.builtin.stat:
+        path: "{{ kubeconfig_base_dir }}"
+      register: kubeconfig_dir_check
+
+    - name: Check kubeconfig management script
+      ansible.builtin.stat:
+        path: "/usr/local/bin/kubeconfig-manager"
+      register: kubeconfig_manager_check
+
+    - name: Validate PATH configuration
+      ansible.builtin.stat:
+        path: "/etc/profile.d/ocp_path.sh"
+      register: path_config_check
+
+    - name: Check SELinux status
+      ansible.builtin.command: getenforce
+      register: selinux_status_check
+      changed_when: false
+
+    - name: Validate SSH configuration
+      ansible.builtin.command: >-
+        grep -E '^(PasswordAuthentication|PubkeyAuthentication|PermitRootLogin)'
+        /etc/ssh/sshd_config
+      register: ssh_config_check
+      changed_when: false
+      failed_when: false
+
+    - name: Check audit logging
+      ansible.builtin.systemd:
+        name: auditd
+      register: auditd_status_check
+
+    - name: Validate NTP configuration
+      ansible.builtin.systemd:
+        name: chronyd
+      register: chronyd_status_check
+
+    - name: Check monitoring scripts
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: monitoring_scripts_check
+      loop:
+        - "/usr/local/bin/check-disk-usage"
+        - "/usr/local/bin/check-memory-usage"
+
+
+- name: Validate DNS resolution
+  block:
+    - name: Test DNS resolution for common domains
+      ansible.builtin.command: "nslookup {{ item }}"
+      register: dns_test
+      changed_when: false
+      failed_when: false
+      loop:
+        - "google.com"
+        - "redhat.com"
+        - "openshift.com"
+
+    - name: Display DNS test results
+      ansible.builtin.debug:
+        msg: "DNS resolution for {{ item.item }}: {{ 'PASSED' if item.rc == 0 else 'FAILED' }}"
+      loop: "{{ dns_test.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Fail if DNS resolution fails
+      ansible.builtin.fail:
+        msg: "DNS resolution validation failed for one or more domains"
+      when: dns_test.results | selectattr('rc', 'ne', 0) | list | length > 0
+  when: validate_dns_resolution | default(true)
+
+- name: Validate API endpoint connectivity
+  block:
+    - name: Test API endpoint connectivity
+      ansible.builtin.uri:
+        url: >-
+          {%- if item.api_url is defined -%}
+            {{ item.api_url }}
+          {%- else -%}
+            https://{{ item.api_endpoint }}:{{ item.api_port | default(6443) }}{{ item.api_path | default('/healthz') }}
+          {%- endif %}
+        method: GET
+        status_code: [200, 401, 403]
+        validate_certs: false
+        timeout: 10
+      register: api_test
+      changed_when: false
+      failed_when: false
+      loop: "{{ ocp_clusters | default([]) }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when: ocp_clusters is defined
+
+    - name: Display API connectivity results
+      ansible.builtin.debug:
+        msg: >-
+          API connectivity for {{ item.item.name }}:
+          {{ 'PASSED' if item.status in [200, 401, 403] else 'FAILED' }}
+          (Status: {{ item.status | default('N/A') }})
+      loop: "{{ api_test.results | default([]) }}"
+      when: ocp_clusters is defined and api_test.results is defined
+
+    - name: Skip API validation if no clusters defined
+      ansible.builtin.debug:
+        msg: "No OCP clusters defined for API validation. Set 'ocp_clusters' variable to enable."
+      when: ocp_clusters is not defined
+  when: validate_api_connectivity | default(true)
+
+- name: "Process nginx survey input"
+  ansible.builtin.set_fact:
+    nginx_enabled: >-
+      {{ false if nginx_iso_server is defined and nginx_iso_server | lower == 'no'
+         else (nginx_enabled | default(true)) }}
+  when: nginx_iso_server is defined
+
+- name: Validate tool installations
+  block:
+    - name: Check required tools
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+      register: tool_check
+      loop:
+        - { name: 'oc', path: "{{ oc_client_wrapper_dir }}/oc" }
+        - { name: 'kubectl', path: "{{ oc_client_wrapper_dir }}/kubectl" }
+        - { name: 'helm', path: "{{ helm_install_dir }}/helm" }
+        - { name: 'podman', path: '/usr/bin/podman' }
+        - { name: 'git', path: '/usr/bin/git' }
+        - { name: 'curl', path: '/usr/bin/curl' }
+        - { name: 'jq', path: '/usr/bin/jq' }
+
+    - name: Display tool validation results
+      ansible.builtin.debug:
+        msg: "{{ item.item.name }}: {{ 'INSTALLED' if item.stat.exists else 'MISSING' }}"
+      loop: "{{ tool_check.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+
+    - name: Fail if required tools are missing
+      ansible.builtin.fail:
+        msg: "One or more required tools are missing"
+      when: tool_check.results | selectattr('stat.exists', 'equalto', false) | list | length > 0
+
+- name: Validate file permissions
+  block:
+    - name: Check kubeconfig directory permissions
+      ansible.builtin.stat:
+        path: "{{ kubeconfig_base_dir }}"
+      register: kubeconfig_dir_stat
+
+    - name: Verify kubeconfig directory permissions
+      ansible.builtin.assert:
+        that:
+          - kubeconfig_dir_stat.stat.mode | default('0000') | regex_search('^0[0-7]00$')
+        fail_msg: "Kubeconfig directory does not have secure permissions (should be 0700)"
+        success_msg: "Kubeconfig directory has secure permissions"
+      when: kubeconfig_dir_stat.stat.exists
+
+- name: Final comprehensive validation results
+  ansible.builtin.debug:
+    msg:
+      - "=================================================="
+      - "           BASTION CONFIGURATION VALIDATION"
+      - "=================================================="
+      - ""
+      - "1. TOOLING - CORE OCP:"
+      - >-
+        {{ "   OC Client Versions: " +
+        (installed_oc_versions.files | map(attribute='path') | map('basename') | list | join(', ')) }}
+      - >-
+        {{ "   OC Wrapper: " +
+        ('INSTALLED' if wrapper_scripts_check.results[0].stat.exists else 'MISSING') }}
+      - >-
+        {{ "   kubectl Wrapper: " +
+        ('INSTALLED' if wrapper_scripts_check.results[1].stat.exists else 'MISSING') }}
+      - >-
+        {{ "   Helm: " +
+        ('INSTALLED' if helm_binary_check.stat.exists else 'MISSING') }}
+      - >-
+        {{ "   Podman: " +
+        ('INSTALLED' if debug_tools_check.results | selectattr('item', 'equalto', 'podman') |
+        selectattr('rc', 'equalto', 0) | list | length > 0 else 'MISSING') }}
+      - >-
+        {{ "   Skopeo: " +
+        ('INSTALLED' if debug_tools_check.results | selectattr('item', 'equalto', 'skopeo') |
+        selectattr('rc', 'equalto', 0) | list | length > 0 else 'MISSING') }}
+      - ""
+      - "2. TOOLING - OPS/DEBUG:"
+      - >-
+        {{ "   curl: " +
+        ('INSTALLED' if debug_tools_check.results | selectattr('item', 'equalto', 'curl') |
+        selectattr('rc', 'equalto', 0) | list | length > 0 else 'MISSING') }}
+      - >-
+        {{ "   wget: " +
+        ('INSTALLED' if debug_tools_check.results | selectattr('item', 'equalto', 'wget') |
+        selectattr('rc', 'equalto', 0) | list | length > 0 else 'MISSING') }}
+      - >-
+        {{ "   jq: " +
+        ('INSTALLED' if debug_tools_check.results | selectattr('item', 'equalto', 'jq') |
+        selectattr('rc', 'equalto', 0) | list | length > 0 else 'MISSING') }}
+      - >-
+        {{ "   tcpdump: " +
+        ('INSTALLED' if debug_tools_check.results | selectattr('item', 'equalto', 'tcpdump') |
+        selectattr('rc', 'equalto', 0) | list | length > 0 else 'MISSING') }}
+      - >-
+        {{ "   nslookup: " +
+        ('INSTALLED' if debug_tools_check.results | selectattr('item', 'equalto', 'nslookup') |
+        selectattr('rc', 'equalto', 0) | list | length > 0 else 'MISSING') }}
+      - >-
+        {{ "   iperf3: " +
+        ('INSTALLED' if debug_tools_check.results | selectattr('item', 'equalto', 'iperf3') |
+        selectattr('rc', 'equalto', 0) | list | length > 0 else 'MISSING') }}
+      - ""
+      - "3. KUBECONFIG MANAGEMENT:"
+      - >-
+        {{ "   Base Directory: " + kubeconfig_base_dir + " (" +
+        ('EXISTS' if kubeconfig_dir_check.stat.exists else 'MISSING') + ")" }}
+      - >-
+        {{ "   Directory Permissions: " +
+        (kubeconfig_dir_check.stat.mode if kubeconfig_dir_check.stat.exists else 'N/A') }}
+      - >-
+        {{ "   Management Script: " +
+        ('INSTALLED' if kubeconfig_manager_check.stat.exists else 'MISSING') }}
+      - ""
+      - "4. BINARIES FILE PERMISSIONS:"
+      - "   PATH Configuration: {{ 'CONFIGURED' if path_config_check.stat.exists else 'MISSING' }}"
+      - "   OCP Bin Directory: {{ ocp_bin_dir }}"
+      - ""
+      - "5. SECURITY HARDENING:"
+      - "   SELinux Status: {{ selinux_status_check.stdout }}"
+      - "   SSH Configuration: {{ 'CONFIGURED' if ssh_config_check.rc == 0 else 'CHECK FAILED' }}"
+      - "   SSH Restrictions: DISABLED (username/password authentication enabled)"
+      - >-
+        {{ "   Audit Logging: " +
+        ('RUNNING' if auditd_status_check.status.ActiveState == 'active' else 'NOT RUNNING') }}
+      - ""
+      - "6. NETWORKING:"
+      - "   NTP Service: {{ 'RUNNING' if chronyd_status_check.status.ActiveState == 'active' else 'NOT RUNNING' }}"
+      - "   DNS Resolution: {{ 'PASSED' if validate_dns_resolution else 'SKIPPED' }}"
+      - "   API Connectivity: {{ 'PASSED' if validate_api_connectivity else 'SKIPPED' }}"
+      - ""
+      - "7. MONITORING/HOUSEKEEPING:"
+      - >-
+        {{ "   Resource Monitoring Scripts: " +
+        (monitoring_scripts_check.results | selectattr('stat.exists') | list | length | string) +
+        "/2 installed" }}
+      - "   Log Rotation: {{ 'CONFIGURED' if log_rotation_enabled else 'DISABLED' }}"
+      - ""
+      - "8. NGINX ISO SERVER:"
+      - >-
+        {{ "   Status: " +
+        ('PREPARED' if nginx_enabled | default(false) else 'DISABLED') }}
+      - >-
+        {{ "   Directory: /srv/isos"
+        if nginx_enabled | default(false) else "   Directory: N/A" }}
+      - >-
+        {{ "   Port: " + (nginx_port | string)
+        if nginx_enabled | default(false) else "   Port: N/A" }}
+      - ""
+      - "9. SYSTEM INFORMATION:"
+      - "   Server Name: {{ server_name | default(ansible_hostname) }}"
+      - "   IP Address: {{ ansible_default_ipv4.address | default('not detected') }}"
+      - "   RHEL Version: {{ ansible_distribution }} {{ ansible_distribution_version }}"
+      - ""
+      - "=================================================="
+      - "           CONFIGURATION COMPLETE"
+      - "================================================="

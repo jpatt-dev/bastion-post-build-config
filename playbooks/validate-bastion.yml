@@ -1,0 +1,325 @@
+﻿---
+- name: Validate Bastion Host Configuration
+  hosts: all
+  become: true
+  gather_facts: true
+  vars_files:
+    - ../group_vars/all.yml
+
+  pre_tasks:
+    - name: Process survey inputs for NTP servers
+      ansible.builtin.set_fact:
+        survey_ntp_servers: >-
+          {{
+            survey_ntp_servers_input.split(',') | map('trim') | list
+            if survey_ntp_servers_input is defined and survey_ntp_servers_input | length > 0
+            else default_ntp_servers
+          }}
+      when: survey_ntp_servers_input is defined
+
+    - name: Use default NTP servers if no survey input
+      ansible.builtin.set_fact:
+        survey_ntp_servers: "{{ default_ntp_servers }}"
+      when: survey_ntp_servers_input is not defined
+
+    - name: Process nginx ISO server survey input
+      ansible.builtin.set_fact:
+        nginx_enabled: >-
+          {{
+            false if nginx_iso_server is defined and nginx_iso_server | lower == 'no'
+            else true
+          }}
+      when: nginx_iso_server is defined
+
+    - name: Process simple API survey inputs
+      block:
+        - name: Parse API endpoints and create cluster list
+          ansible.builtin.set_fact:
+            survey_ocp_clusters: >-
+              {% set clusters = [] -%}
+              {% if survey_api_endpoints is defined and survey_api_endpoints | length > 0 -%}
+                {% set endpoints = survey_api_endpoints.split(',') | map('trim') | list -%}
+                {% set ports = survey_api_ports.split(',') | map('trim') | list
+                  if survey_api_ports is defined and survey_api_ports | length > 0
+                  else [] -%}
+                {% for endpoint in endpoints -%}
+                  {% set port = ports[loop.index0] if loop.index0 < ports | length else '6443' -%}
+                  {% set cluster = {
+                    'name': 'cluster-' ~ loop.index,
+                    'api_endpoint': endpoint,
+                    'api_port': port | int,
+                    'api_path': '/healthz'
+                  } -%}
+                  {% set _ = clusters.append(cluster) -%}
+                {% endfor -%}
+              {% endif -%}
+              {{ clusters }}
+      when: survey_api_endpoints is defined and survey_api_endpoints | length > 0
+
+    - name: Use default clusters if no API survey input
+      ansible.builtin.set_fact:
+        survey_ocp_clusters: "{{ default_ocp_clusters }}"
+      when: survey_api_endpoints is not defined or survey_api_endpoints | length == 0
+
+    - name: Display processed cluster configuration
+      ansible.builtin.debug:
+        msg: "API Testing configured for: {{ survey_ocp_clusters | map(attribute='name') | list }}"
+      when: survey_ocp_clusters | length > 0
+
+    - name: Display processed NTP configuration
+      ansible.builtin.debug:
+        msg: "NTP servers configured: {{ survey_ntp_servers | join(', ') }}"
+      when: survey_ntp_servers is defined
+
+  tasks:
+    - name: Run validation role
+      ansible.builtin.include_role:
+        name: ../roles/validation
+
+    - name: Test oc client wrapper
+      ansible.builtin.command: "{{ oc_client_wrapper_dir }}/oc version --client"
+      register: oc_wrapper_test
+      changed_when: false
+
+    - name: Display oc wrapper test result
+      ansible.builtin.debug:
+        msg: "OC wrapper test: {{ oc_wrapper_test.stdout_lines[0] if oc_wrapper_test.rc == 0 else 'Failed' }}"
+
+    - name: Test kubectl wrapper
+      ansible.builtin.command: "{{ oc_client_wrapper_dir }}/kubectl version --client"
+      register: kubectl_wrapper_test
+      changed_when: false
+
+    - name: Display kubectl wrapper test result
+      ansible.builtin.debug:
+        msg: >-
+          Kubectl wrapper test: {{
+            kubectl_wrapper_test.stdout_lines[0]
+            if kubectl_wrapper_test.rc == 0
+            else 'Failed'
+          }}
+
+    - name: Test Helm installation
+      ansible.builtin.command: "{{ helm_install_dir }}/helm version --short"
+      register: helm_test
+      changed_when: false
+
+    - name: Display Helm test result
+      ansible.builtin.debug:
+        msg: "Helm test: {{ helm_test.stdout }}"
+
+    - name: Test podman
+      ansible.builtin.command: podman --version
+      register: podman_test
+      changed_when: false
+
+    - name: Display podman test result
+      ansible.builtin.debug:
+        msg: "Podman test: {{ podman_test.stdout }}"
+
+    - name: Test skopeo
+      ansible.builtin.command: skopeo --version
+      register: skopeo_test
+      changed_when: false
+
+    - name: Display skopeo test result
+      ansible.builtin.debug:
+        msg: "Skopeo test: {{ skopeo_test.stdout if skopeo_test.rc == 0 else 'Failed' }}"
+
+    - name: Test standard tools with --version
+      ansible.builtin.command: "{{ item }} --version"
+      register: standard_tools_test
+      changed_when: false
+      failed_when: false
+      timeout: 10
+      loop:
+        - wget
+        - git
+        - curl
+        - jq
+        - iperf3
+
+    - name: Display standard tools test results
+      ansible.builtin.debug:
+        msg: >
+          {{ item.item }}:
+          {{ item.stdout_lines[0] if item.rc == 0 else 'Not found or version check failed' }}
+      loop: "{{ standard_tools_test.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Test tcpdump (special case)
+      ansible.builtin.command: tcpdump --version
+      register: tcpdump_test
+      changed_when: false
+      failed_when: false
+      timeout: 5
+
+    - name: Display tcpdump test result
+      ansible.builtin.debug:
+        msg: >
+          tcpdump:
+          {{
+            tcpdump_test.stderr_lines[0] if tcpdump_test.stderr_lines | length > 0
+            else 'Installed' if tcpdump_test.rc == 0
+            else 'Not found'
+          }}
+
+    - name: Test nslookup (from bind-utils)
+      ansible.builtin.command: nslookup -version
+      register: nslookup_test
+      changed_when: false
+      failed_when: false
+      timeout: 5
+
+    - name: Display nslookup test result (alternative check)
+      ansible.builtin.command: which nslookup
+      register: nslookup_which
+      changed_when: false
+      failed_when: false
+
+    - name: Display nslookup status
+      ansible.builtin.debug:
+        msg: >
+          nslookup:
+          {{
+            'Installed at ' + nslookup_which.stdout if nslookup_which.rc == 0
+            else 'Not found'
+          }}
+
+    - name: Check kubeconfig-manager script
+      ansible.builtin.stat:
+        path: /usr/local/bin/kubeconfig-manager
+      register: kubeconfig_manager_stat
+      failed_when: false
+
+    - name: Test kubeconfig-manager script
+      ansible.builtin.command: kubeconfig-manager list
+      register: kubeconfig_manager_test
+      changed_when: false
+      failed_when: false
+      when: kubeconfig_manager_stat.stat.exists
+
+    - name: Display kubeconfig-manager test result
+      ansible.builtin.debug:
+        msg: >
+          kubeconfig-manager:
+          {{ 'Working' if kubeconfig_manager_test.rc == 0 else 'Not found or not working' }}
+
+    - name: Check multiple OCP client versions
+      ansible.builtin.find:
+        paths: "{{ oc_client_base_dir }}"
+        patterns: "oc-*"
+        file_type: directory
+      register: oc_version_dirs
+      changed_when: false
+
+    - name: Display installed OCP client versions
+      ansible.builtin.debug:
+        msg: >
+          Found {{ oc_version_dirs.files | length }} OCP client version(s):
+          {{ oc_version_dirs.files | map(attribute='path') | map('basename') | list }}
+
+    - name: Test OCP client version switching
+      ansible.builtin.command: "{{ oc_client_wrapper_dir }}/oc {{ item }} version --client"
+      register: oc_version_test
+      changed_when: false
+      failed_when: false
+      loop: "{{ oc_client_versions }}"
+
+    - name: Display OCP version switching test results
+      ansible.builtin.debug:
+        msg: "OC client {{ item.item }}: {{ 'Working' if item.rc == 0 else 'Failed' }}"
+      loop: "{{ oc_version_test.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Check security configurations
+      block:
+        - name: Check SELinux status
+          ansible.builtin.command: getenforce
+          register: selinux_status
+          changed_when: false
+
+        - name: Display SELinux status
+          ansible.builtin.debug:
+            msg: "SELinux: {{ selinux_status.stdout }}"
+
+        - name: Check auditd service
+          ansible.builtin.systemd:
+            name: auditd
+          register: auditd_status
+          failed_when: false
+
+        - name: Display auditd status
+          ansible.builtin.debug:
+            msg: >
+              Audit logging:
+              {{ 'Running' if auditd_status.status.ActiveState == 'active' else 'Not running' }}
+          when: auditd_status.status is defined
+
+    - name: Check system configurations
+      block:
+        - name: Check chronyd service
+          ansible.builtin.systemd:
+            name: chronyd
+          register: chronyd_status
+          failed_when: false
+
+        - name: Display chronyd status
+          ansible.builtin.debug:
+            msg: >
+              NTP (chronyd):
+              {{ 'Running' if chronyd_status.status.ActiveState == 'active' else 'Not running' }}
+          when: chronyd_status.status is defined
+
+        - name: Check monitoring scripts
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          register: monitoring_scripts
+          loop:
+            - /usr/local/bin/check-disk-usage
+            - /usr/local/bin/check-memory-usage
+
+        - name: Display monitoring scripts status
+          ansible.builtin.debug:
+            msg: >
+              {{ item.item | basename }}:
+              {{ 'Installed' if item.stat.exists else 'Missing' }}
+          loop: "{{ monitoring_scripts.results }}"
+          loop_control:
+            label: "{{ item.item | basename }}"
+
+    - name: Test API connectivity for configured clusters
+      ansible.builtin.uri:
+        url: >-
+          https://{{ item.api_endpoint }}:{{ item.api_port | default(6443) }}{{
+          item.api_path | default('/healthz') }}
+        method: GET
+        status_code: [200, 401, 403]
+        validate_certs: false
+        timeout: 10
+      register: api_connectivity_tests
+      failed_when: false
+      loop: "{{ survey_ocp_clusters | default([]) }}"
+      when: survey_ocp_clusters is defined and survey_ocp_clusters | length > 0
+
+    - name: Display API connectivity test results
+      ansible.builtin.debug:
+        msg: >
+          API Test - {{ item.item.name }}
+          ({{ item.item.api_endpoint }}:{{ item.item.api_port }}):
+          {{
+            'SUCCESS' if item.status in [200, 401, 403]
+            else 'FAILED (' + (item.status | string) + ')' if item.status is defined
+            else 'FAILED (Connection Error)'
+          }}
+      loop: "{{ api_connectivity_tests.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when: api_connectivity_tests.results is defined
+
+    # Comprehensive validation summary
+    - name: Include validation role for comprehensive summary
+      ansible.builtin.include_role:
+        name: ../roles/validation

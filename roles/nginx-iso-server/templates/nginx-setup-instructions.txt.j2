@@ -1,0 +1,94 @@
+========================================
+    NGINX ISO SERVER SETUP COMPLETE
+========================================
+
+Server Port: {{ nginx_port }}
+ISO Directory: /srv/isos
+Container Name: nginx-iso-server
+Container Image: docker.io/library/nginx
+
+========================================
+          PREPARATION COMPLETED
+========================================
+
+- Container image pulled: docker.io/library/nginx
+- Firewall port {{ nginx_port }}/tcp configured
+- ISO directory created: /srv/isos
+- SELinux context set: container_file_t
+- SELinux context restored
+
+========================================
+         MANUAL CONTAINER START
+========================================
+
+To start the nginx container:
+
+podman run -dt --name nginx-iso-server \
+  -v /srv/isos:/usr/share/nginx/html:ro,Z \
+  -p {{ nginx_port }}:80 docker.io/library/nginx
+
+========================================
+        CONTAINER MANAGEMENT
+========================================
+
+Check if container is running:
+  podman ps | grep nginx-iso-server
+
+Stop container:
+  podman stop nginx-iso-server
+
+Start existing container:
+  podman start nginx-iso-server
+
+Remove container:
+  podman rm nginx-iso-server
+
+View container logs:
+  podman logs nginx-iso-server
+
+========================================
+           ADDING ISO FILES
+========================================
+
+Copy ISO files to the directory:
+  cp your-file.iso /srv/isos/
+
+Example:
+  cp rhcos-installer.iso /srv/isos/
+  cp ocp-installer.iso /srv/isos/
+
+========================================
+          ACCESSING ISO FILES
+========================================
+
+Direct file access (after container is running):
+  http://{{ ansible_default_ipv4.address | default('BASTION-IP') }}:{{ nginx_port }}/filename.iso
+
+Example URLs:
+  http://{{ ansible_default_ipv4.address | default('BASTION-IP') }}:{{ nginx_port }}/rhcos-installer.iso
+  http://{{ ansible_default_ipv4.address | default('BASTION-IP') }}:{{ nginx_port }}/agent.x86_64.iso
+
+IMPORTANT NOTES:
+- Directory browsing (http://server:{{ nginx_port }}/) shows "403 Forbidden"
+- This is expected behavior - access files directly by name
+- Container must be running for file access to work
+
+========================================
+           FIREWALL STATUS
+========================================
+
+Port {{ nginx_port }}/tcp is configured in firewall
+Check status: firewall-cmd --list-ports
+Test port: firewall-cmd --query-port={{ nginx_port }}/tcp
+
+========================================
+          SELINUX VERIFICATION
+========================================
+
+Directory context: container_file_t
+Verify context: ls -lZ /srv/isos
+Restore if needed: restorecon -R /srv/isos
+
+Generated on: {{ ansible_date_time.iso8601 }}
+By: Ansible Bastion Configuration v1.0
+========================================

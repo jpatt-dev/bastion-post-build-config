@@ -1,0 +1,27 @@
+#!/bin/bash
+# OCP Client Wrapper Script
+# Allows switching between multiple oc client versions
+# Usage: oc [version] [command] or oc [command] (uses default version)
+
+DEFAULT_VERSION="{{ default_oc_version }}"
+OC_BASE_DIR="{{ oc_client_base_dir }}"
+
+# Check if first argument is a version number
+if [[ "$1" =~ ^[0-9]+\.[0-9]+$ ]]; then
+    VERSION="$1"
+    shift
+else
+    VERSION="$DEFAULT_VERSION"
+fi
+
+OC_BINARY="${OC_BASE_DIR}/oc-${VERSION}/oc"
+
+if [ ! -f "$OC_BINARY" ]; then
+    echo "Error: oc client version ${VERSION} not found at ${OC_BINARY}" >&2
+    echo "Available versions:" >&2
+    ls -1 "${OC_BASE_DIR}"/oc-*/oc 2>/dev/null | sed 's|.*/oc-\([^/]*\)/oc|\1|' >&2
+    exit 1
+fi
+
+exec "$OC_BINARY" "$@"
+

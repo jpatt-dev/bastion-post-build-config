@@ -1,0 +1,17 @@
+#!/bin/bash
+# Kubectl Wrapper Script
+# Uses the kubectl from the default oc client version
+# Usage: kubectl [command]
+
+DEFAULT_VERSION="{{ default_oc_version }}"
+OC_BASE_DIR="{{ oc_client_base_dir }}"
+
+KUBECTL_BINARY="${OC_BASE_DIR}/oc-${DEFAULT_VERSION}/kubectl"
+
+if [ ! -f "$KUBECTL_BINARY" ]; then
+    echo "Error: kubectl not found at ${KUBECTL_BINARY}" >&2
+    exit 1
+fi
+
+exec "$KUBECTL_BINARY" "$@"
+

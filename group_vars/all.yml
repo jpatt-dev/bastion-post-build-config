@@ -1,0 +1,80 @@
+﻿---
+# OCP Client Versions to Install
+oc_client_versions:
+  - "4.16"
+  - "4.17"
+  - "4.18"
+
+# Default OCP Client Version (used for wrapper script default)
+default_oc_version: "4.18"
+
+# OCP Client Installation Directory
+oc_client_base_dir: /usr/local/bin
+oc_client_wrapper_dir: /usr/local/bin
+ocp_bin_dir: /usr/local/bin
+
+# Kubeconfig Management
+kubeconfig_base_dir: /etc/ocp/kubeconfigs
+kubeconfig_file_permissions: "0600"
+kubeconfig_owner: root
+kubeconfig_group: root
+# Optional: Pre-create kubeconfig directories for clusters
+# kubeconfig_clusters: []  # Example: ["cluster1", "cluster2", "production-cluster"]
+
+# Helm Configuration
+helm_version: "latest"
+helm_install_dir: /usr/local/bin
+
+# Virtctl Configuration
+virtctl_version: "latest"
+virtctl_install_dir: /usr/local/bin
+
+# System Configuration
+# NTP servers (supports survey input)
+ntp_servers: "{{ survey_ntp_servers | default(default_ntp_servers) }}"
+default_ntp_servers:
+  - "time.nist.gov"
+  - "time-a.nist.gov"
+  - "time-b.nist.gov"
+  - "time-c.nist.gov"
+
+# Security Configuration
+selinux_state: enforcing
+selinux_policy: targeted
+
+# SSH Configuration
+ssh_password_authentication: true
+ssh_permit_root_login: "no"
+ssh_pubkey_authentication: true
+# SSH Source Restriction - Disabled (using username/password authentication)
+# These variables are kept for backward compatibility but are not used
+ssh_allowed_users: []
+ssh_allowed_groups: []
+ssh_allowed_from: []
+ssh_restrict_sources: false
+
+# Audit Logging
+audit_log_enabled: true
+audit_log_retention_days: 90
+
+# Log Rotation
+log_rotation_enabled: true
+log_retention_days: 30
+
+# Monitoring
+monitoring_enabled: true
+
+# Validation
+validate_api_connectivity: true
+validate_dns_resolution: true
+
+# OCP Clusters for API testing (supports simple survey inputs)
+# Survey creates this from simple text inputs
+ocp_clusters: "{{ survey_ocp_clusters | default(default_ocp_clusters) }}"
+
+# Default clusters (fallback when no survey input)
+default_ocp_clusters: []
+
+# Nginx ISO Server Configuration
+nginx_enabled: true
+nginx_port: 8080

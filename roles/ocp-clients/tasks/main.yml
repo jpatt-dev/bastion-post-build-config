@@ -1,0 +1,70 @@
+﻿---
+- name: Create OCP client base directory
+  ansible.builtin.file:
+    path: "{{ oc_client_base_dir }}"
+    state: directory
+    mode: '0755'
+
+- name: Create OCP client version directories
+  ansible.builtin.file:
+    path: "{{ oc_client_base_dir }}/oc-{{ item }}"
+    state: directory
+    mode: '0755'
+  loop: "{{ oc_client_versions }}"
+
+- name: Download OCP client binaries for each version
+  ansible.builtin.get_url:
+    url: "https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable-{{ item }}/openshift-client-linux.tar.gz"
+    dest: "/tmp/oc-{{ item }}.tar.gz"
+    mode: '0644'
+  loop: "{{ oc_client_versions }}"
+  register: oc_downloads
+  until: oc_downloads is succeeded
+  retries: 3
+  delay: 5
+
+- name: Extract OCP client binaries
+  ansible.builtin.unarchive:
+    src: "/tmp/oc-{{ item }}.tar.gz"
+    dest: "{{ oc_client_base_dir }}/oc-{{ item }}"
+    remote_src: true
+    creates: "{{ oc_client_base_dir }}/oc-{{ item }}/oc"
+  loop: "{{ oc_client_versions }}"
+
+- name: Set executable permissions on oc binaries
+  ansible.builtin.file:
+    path: "{{ oc_client_base_dir }}/oc-{{ item }}/oc"
+    mode: '0755'
+    owner: root
+    group: root
+  loop: "{{ oc_client_versions }}"
+
+- name: Create oc wrapper script
+  ansible.builtin.template:
+    src: oc-wrapper.sh.j2
+    dest: "{{ oc_client_wrapper_dir }}/oc"
+    mode: '0755'
+    owner: root
+    group: root
+
+- name: Create kubectl wrapper script
+  ansible.builtin.template:
+    src: kubectl-wrapper.sh.j2
+    dest: "{{ oc_client_wrapper_dir }}/kubectl"
+    mode: '0755'
+    owner: root
+    group: root
+
+- name: Verify oc client installations
+  ansible.builtin.command: "{{ oc_client_base_dir }}/oc-{{ item }}/oc version --client"
+  register: oc_version_check
+  changed_when: false
+  failed_when: false
+  loop: "{{ oc_client_versions }}"
+
+- name: Display installed oc versions
+  ansible.builtin.debug:
+    msg: "OC Client {{ item.item }} installed: {{ item.stdout_lines[0] }}"
+  loop: "{{ oc_version_check.results }}"
+  loop_control:
+    label: "{{ item.item }}"

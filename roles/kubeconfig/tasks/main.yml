@@ -1,0 +1,68 @@
+﻿---
+- name: Create kubeconfig base directory
+  ansible.builtin.file:
+    path: "{{ kubeconfig_base_dir }}"
+    state: directory
+    mode: '0700'
+    owner: "{{ kubeconfig_owner }}"
+    group: "{{ kubeconfig_group }}"
+
+- name: Create kubeconfig directory structure
+  ansible.builtin.file:
+    path: "{{ kubeconfig_base_dir }}/{{ item }}"
+    state: directory
+    mode: '0700'
+    owner: "{{ kubeconfig_owner }}"
+    group: "{{ kubeconfig_group }}"
+  loop: "{{ kubeconfig_clusters | default([]) }}"
+  when: kubeconfig_clusters is defined and kubeconfig_clusters | length > 0
+
+- name: Add OCP bin directory to global PATH
+  ansible.builtin.copy:
+    dest: /etc/profile.d/ocp_path.sh
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Added by Ansible - OCP bastion configuration
+      if ! echo "$PATH" | grep -q "{{ ocp_bin_dir }}"; then
+        export PATH="{{ ocp_bin_dir }}:$PATH"
+      fi
+
+- name: Find existing kubeconfig files to secure
+  ansible.builtin.find:
+    paths: "{{ kubeconfig_base_dir }}"
+    patterns: "config,*.kubeconfig"
+    recurse: true
+    file_type: file
+  register: existing_kubeconfigs
+  failed_when: false
+
+- name: Set secure permissions on found kubeconfig files
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    mode: "{{ kubeconfig_file_permissions }}"
+    owner: "{{ kubeconfig_owner }}"
+    group: "{{ kubeconfig_group }}"
+  loop: "{{ existing_kubeconfigs.files }}"
+  when: existing_kubeconfigs.files is defined
+
+- name: Set secure permissions on kubeconfig directory
+  ansible.builtin.file:
+    path: "{{ kubeconfig_base_dir }}"
+    mode: '0700'
+    owner: "{{ kubeconfig_owner }}"
+    group: "{{ kubeconfig_group }}"
+    recurse: true
+
+- name: Create kubeconfig management script
+  ansible.builtin.template:
+    src: kubeconfig-manager.sh.j2
+    dest: /usr/local/bin/kubeconfig-manager
+    mode: '0755'
+    owner: root
+    group: root
+
+- name: Display kubeconfig directory information
+  ansible.builtin.debug:
+    msg: "Kubeconfig directory created at {{ kubeconfig_base_dir }} with permissions {{ kubeconfig_file_permissions }}"

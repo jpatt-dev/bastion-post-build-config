@@ -1,0 +1,162 @@
+﻿---
+- name: Install chrony for NTP
+  ansible.builtin.dnf:
+    name: chrony
+    state: present
+
+- name: Configure NTP servers
+  ansible.builtin.lineinfile:
+    path: /etc/chrony.conf
+    regexp: "^server {{ item }}"
+    line: "server {{ item }} iburst"
+    state: present
+    backup: true
+  loop: "{{ ntp_servers }}"
+  when: ntp_servers is defined
+  notify: reload chronyd
+
+- name: Enable and start chronyd
+  ansible.builtin.systemd:
+    name: chronyd
+    enabled: true
+    state: started
+
+- name: Verify time synchronization
+  ansible.builtin.command: chronyc tracking
+  register: chrony_status
+  changed_when: false
+
+- name: Display time sync status
+  ansible.builtin.debug:
+    msg: "Time synchronization: {{ chrony_status.stdout_lines[0] }}"
+
+- name: Configure log rotation
+  block:
+    - name: Install logrotate
+      ansible.builtin.dnf:
+        name: logrotate
+        state: present
+
+    - name: Configure log rotation for system logs
+      ansible.builtin.copy:
+        content: |
+          /var/log/messages {
+              daily
+              rotate {{ log_retention_days | default(30) }}
+              compress
+              delaycompress
+              notifempty
+              missingok
+              create 0640 root root
+          }
+
+          /var/log/secure {
+              daily
+              rotate {{ log_retention_days | default(30) }}
+              compress
+              delaycompress
+              notifempty
+              missingok
+              create 0600 root root
+          }
+
+          /var/log/maillog {
+              daily
+              rotate {{ log_retention_days | default(30) }}
+              compress
+              delaycompress
+              notifempty
+              missingok
+              create 0640 root root
+          }
+        dest: /etc/logrotate.d/ocp-bastion
+        mode: '0644'
+  when: log_rotation_enabled | default(true)
+
+- name: Configure resource monitoring
+  block:
+    - name: Install sysstat (required)
+      ansible.builtin.dnf:
+        name: sysstat
+        state: present
+
+    - name: Install optional monitoring tools (htop, iotop)
+      ansible.builtin.dnf:
+        name:
+          - htop
+          - iotop
+        state: present
+      ignore_errors: true
+      failed_when: false
+
+    - name: Enable sysstat collection
+      block:
+        - name: Check if sysstat config file exists
+          ansible.builtin.stat:
+            path: /etc/default/sysstat
+          register: sysstat_config
+
+        - name: Create sysstat config file if it doesn't exist
+          ansible.builtin.copy:
+            content: 'ENABLED="true"'
+            dest: /etc/default/sysstat
+            mode: '0644'
+          when: not sysstat_config.stat.exists
+
+        - name: Configure sysstat to be enabled
+          ansible.builtin.lineinfile:
+            path: /etc/default/sysstat
+            regexp: '^ENABLED='
+            line: 'ENABLED="true"'
+            state: present
+          when: sysstat_config.stat.exists
+
+    - name: Enable and start sysstat
+      ansible.builtin.systemd:
+        name: sysstat
+        enabled: true
+        state: started
+
+    - name: Create disk usage monitoring script
+      ansible.builtin.copy:
+        content: |
+          #!/bin/bash
+          # Simple disk usage monitor
+          THRESHOLD=80
+          DISK_USAGE=$(df -h / | awk 'NR==2 {print $5}' | sed 's/%//')
+
+          if [ "$DISK_USAGE" -gt "$THRESHOLD" ]; then
+              echo "WARNING: Disk usage is at ${DISK_USAGE}%"
+              exit 1
+          else
+              echo "Disk usage is at ${DISK_USAGE}%"
+              exit 0
+          fi
+        dest: /usr/local/bin/check-disk-usage
+        mode: '0755'
+
+    - name: Create memory monitoring script
+      ansible.builtin.copy:
+        content: |
+          #!/bin/bash
+          # Simple memory usage monitor
+          THRESHOLD=80
+          MEM_USAGE=$(free | awk 'NR==2{printf "%.0f", $3*100/$2}')
+
+          if [ "$MEM_USAGE" -gt "$THRESHOLD" ]; then
+              echo "WARNING: Memory usage is at ${MEM_USAGE}%"
+              exit 1
+          else
+              echo "Memory usage is at ${MEM_USAGE}%"
+              exit 0
+          fi
+        dest: /usr/local/bin/check-memory-usage
+        mode: '0755'
+  when: monitoring_enabled | default(true)
+
+- name: Display system configuration summary
+  ansible.builtin.debug:
+    msg:
+      - "NTP Servers: {{ ntp_servers | join(', ') }}"
+      - "Log Rotation: {{ 'enabled' if log_rotation_enabled else 'disabled' }}"
+      - "Monitoring: {{ 'enabled' if monitoring_enabled else 'disabled' }}"

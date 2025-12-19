@@ -1,0 +1,153 @@
+﻿---
+- name: Install base packages (git, debugging tools, ansible)
+  ansible.builtin.dnf:
+    name:
+      - git
+      - curl
+      - wget
+      - jq
+      - tcpdump
+      - bind-utils
+      - iperf3
+      - tar
+      - gzip
+      - ansible-core
+      - python3-pip
+    state: present
+    update_cache: true
+
+- name: Install podman and skopeo
+  ansible.builtin.dnf:
+    name:
+      - podman
+      - skopeo
+    state: present
+    update_cache: true
+
+- name: Install virtualization tools
+  ansible.builtin.dnf:
+    name:
+      - qemu-img
+    state: present
+    update_cache: true
+
+- name: Create Helm installation directory
+  ansible.builtin.file:
+    path: "{{ helm_install_dir }}"
+    state: directory
+    mode: '0755'
+
+- name: Get latest Helm version
+  ansible.builtin.uri:
+    url: https://api.github.com/repos/helm/helm/releases/latest
+    return_content: true
+    status_code: 200
+  register: helm_release
+  when: helm_version == "latest"
+  changed_when: false
+
+- name: Set Helm version from API
+  ansible.builtin.set_fact:
+    helm_actual_version: "{{ helm_release.json.tag_name | regex_replace('^v', '') }}"
+  when: helm_version == "latest"
+
+- name: Set Helm version from variable
+  ansible.builtin.set_fact:
+    helm_actual_version: "{{ helm_version }}"
+  when: helm_version != "latest"
+
+- name: Download Helm binary
+  ansible.builtin.get_url:
+    url: "https://get.helm.sh/helm-v{{ helm_actual_version }}-linux-amd64.tar.gz"
+    dest: "/tmp/helm-v{{ helm_actual_version }}-linux-amd64.tar.gz"
+    mode: '0644'
+  register: helm_download
+  until: helm_download is succeeded
+  retries: 3
+  delay: 5
+
+- name: Extract Helm binary
+  ansible.builtin.unarchive:
+    src: "/tmp/helm-v{{ helm_actual_version }}-linux-amd64.tar.gz"
+    dest: "/tmp"
+    remote_src: true
+    creates: "/tmp/linux-amd64/helm"
+
+- name: Install Helm binary
+  ansible.builtin.copy:
+    src: "/tmp/linux-amd64/helm"
+    dest: "{{ helm_install_dir }}/helm"
+    mode: '0755'
+    owner: root
+    group: root
+    remote_src: true
+
+- name: Verify Helm installation
+  ansible.builtin.command: "{{ helm_install_dir }}/helm version"
+  register: helm_version_check
+  changed_when: false
+  failed_when: false
+
+- name: Display Helm version
+  ansible.builtin.debug:
+    msg: "Helm installed: {{ helm_version_check.stdout }}"
+
+- name: Get latest virtctl version
+  ansible.builtin.uri:
+    url: https://api.github.com/repos/kubevirt/kubevirt/releases/latest
+    return_content: true
+    status_code: 200
+  register: virtctl_release
+  when: virtctl_version == "latest"
+  changed_when: false
+
+- name: Set virtctl version from API
+  ansible.builtin.set_fact:
+    virtctl_actual_version: "{{ virtctl_release.json.tag_name | regex_replace('^v', '') }}"
+  when: virtctl_version == "latest"
+
+- name: Set virtctl version from variable
+  ansible.builtin.set_fact:
+    virtctl_actual_version: "{{ virtctl_version }}"
+  when: virtctl_version != "latest"
+
+- name: Download virtctl binary
+  ansible.builtin.get_url:
+    url: "https://github.com/kubevirt/kubevirt/releases/download/v{{ virtctl_actual_version }}/virtctl-v{{ virtctl_actual_version }}-linux-amd64"
+    dest: "{{ virtctl_install_dir }}/virtctl"
+    mode: '0755'
+  register: virtctl_download
+  until: virtctl_download is succeeded
+  retries: 3
+  delay: 5
+
+- name: Verify virtctl installation
+  ansible.builtin.command: "{{ virtctl_install_dir }}/virtctl version"
+  register: virtctl_version_check
+  changed_when: false
+  failed_when: false
+
+- name: Display virtctl version
+  ansible.builtin.debug:
+    msg: "virtctl installed: {{ virtctl_version_check.stdout }}"
+
+- name: Verify tool installations
+  ansible.builtin.command: "{{ item }} --version"
+  register: tool_versions
+  changed_when: false
+  failed_when: false
+  loop:
+    - podman
+    - skopeo
+    - git
+    - curl
+    - jq
+    - qemu-img
+    - virtctl
+
+- name: Display installed tool versions
+  ansible.builtin.debug:
+    msg: "{{ item.item }}: {{ item.stdout | default('version check failed') }}"
+  loop: "{{ tool_versions.results }}"
+  loop_control:
+    label: "{{ item.item }}"
